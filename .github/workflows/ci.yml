@@ -1,0 +1,104 @@
+
+name: CI - PR Build, Test, Review App
+
+on:
+  pull_request:
+    branches: [ "main" ]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ghcr.io/${{ github.repository }}
+  SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL || '' }}
+
+jobs:
+  build-test-deploy-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install deps
+        working-directory: app
+        run: npm ci
+
+      - name: Run tests
+        working-directory: app
+        run: npm test -- --ci
+
+      - name: Login to GHCR
+        if: env.REGISTRY == 'ghcr.io'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ secrets.GHCR_USERNAME || github.actor }}
+          password: ${{ secrets.GHCR_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:pr-${{ github.event.number }}-${{ github.sha.substr(0,7) }}
+
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: 'latest'
+
+      - name: Setup kustomize
+        uses: imranismail/setup-kustomize@v1
+
+      - name: Configure kubeconfig
+        run: |
+          echo "$KUBE_CONFIG" > $HOME/.kube/config
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+
+      - name: Create/Update review namespace
+        run: |
+          NS=pr-${{ github.event.number }}
+          kubectl get ns $NS || kubectl create ns $NS
+
+      - name: Deploy Review App via Kustomize
+        run: |
+          NS=pr-${{ github.event.number }}
+          TAG=pr-${{ github.event.number }}-${{ github.sha.substr(0,7) }}
+          cd k8s/overlays/review
+          kustomize edit set namespace $NS
+          kustomize edit set image ghcr.io/ORG/REPO=${{ env.IMAGE_NAME }}:$TAG
+          kustomize build . | kubectl apply -n $NS -f -
+
+      - name: Post PR comment with access hint
+        if: success()
+        uses: marocchino/sticky-pull-request-comment@v2
+        with:
+          message: |
+            ✅ Review App deployed to namespace `pr-${{ github.event.number }}`. Expose via Ingress/LoadBalancer to access.
+
+  cleanup-when-closed:
+    if: github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup kubectl
+        uses: azure/setup-kubectl@v4
+      - name: Configure kubeconfig
+        run: |
+          echo "$KUBE_CONFIG" > $HOME/.kube/config
+        env:
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+      - name: Delete review namespace
+        run: |
+          NS=pr-${{ github.event.number }}
+          kubectl delete ns $NS --ignore-not-found=true

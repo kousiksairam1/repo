@@ -1,0 +1,8 @@
+
+namePrefix: review-
+namespace: default
+resources:
+  - ../../base
+commonLabels:
+  stage: review
+# Image tag will be patched by CI using `kustomize edit set image`

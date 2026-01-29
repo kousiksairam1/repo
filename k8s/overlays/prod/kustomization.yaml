@@ -1,0 +1,7 @@
+
+namespace: prod
+resources:
+  - ../../base
+commonLabels:
+  stage: prod
+# Image tag will be patched by CD using `kustomize edit set image`
